@@ -270,6 +270,18 @@ def _confirm_removed(path: Path, action: Action, error_code: int) -> CleanupResu
     return CleanupResult(error_code, "refused", f"target still exists: {path}")
 
 
+def _retry_readonly_unlink(func, path, exc_info):
+    error = exc_info[1]
+    if func is not os.unlink or getattr(error, "winerror", None) != 5:
+        raise error
+    info = os.lstat(path)
+    if (not stat.S_ISREG(info.st_mode) or is_link(info) or info.st_nlink != 1
+            or not (info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)):
+        raise error
+    os.chmod(path, stat.S_IWRITE)
+    os.unlink(path)
+
+
 def remove_candidate(
     inspection: Inspection, root: Path, repo: Optional[Path], allow_registered: bool,
 ) -> CleanupResult:
@@ -290,7 +302,7 @@ def remove_candidate(
     if current.state != "orphan":
         return CleanupResult(1, "refused", current.reason or f"no orphan fallback for {current.path}")
     try:
-        shutil.rmtree(current.path)
+        shutil.rmtree(current.path, onerror=_retry_readonly_unlink if os.name == "nt" else None)
     except OSError as exc:
         return CleanupResult(3, "refused", f"rmtree failed for {current.path}: {exc}")
     return _confirm_removed(current.path, "removed-orphan", 3)

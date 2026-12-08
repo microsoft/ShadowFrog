@@ -3,6 +3,7 @@ import argparse
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 
@@ -93,6 +94,16 @@ def test_orphans_across_namespaces(run_gc, orphan, quiet):
     assert result.returncode == 0, result.stderr
     assert not first.exists() and not second.exists()
     assert ("removed=2" in result.stdout) == (not quiet)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows read-only attribute")
+def test_gc_removes_readonly_orphan_file(run_gc, orphan):
+    target = orphan()
+    (target / "payload").chmod(stat.S_IREAD)
+    result = run_gc("--min-age-min", "0")
+    assert result.returncode == 0, result.stderr
+    assert "removed=1 kept=0 refused=0" in result.stdout
+    assert not target.exists()
 
 
 def test_missing_empty_and_file_base(run_gc, root):

@@ -76,6 +76,45 @@ def test_broken_pointer_fallback(run_cleanup, orphan, tmp_path):
     assert not orphan.exists()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows read-only attribute")
+def test_cleanup_removes_readonly_orphan_file(run_cleanup, orphan):
+    nested = orphan / "nested"
+    nested.mkdir()
+    readonly = nested / "readonly.txt"
+    readonly.write_bytes(b"payload")
+    readonly.chmod(stat.S_IREAD)
+    result = run_cleanup(orphan)
+    assert result.returncode == 0, result.stderr
+    assert not orphan.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows file sharing")
+def test_cleanup_refuses_open_file(run_cleanup, orphan):
+    held = orphan / "keep.txt"
+    with held.open("rb") as handle:
+        result = run_cleanup(orphan)
+        assert result.returncode == 3, result.stderr
+        assert handle.read() == b"payload"
+    assert held.read_bytes() == b"payload"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows read-only attribute")
+def test_cleanup_preserves_readonly_hardlink(run_cleanup, orphan, tmp_path):
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"shared")
+    inside = orphan / "linked.txt"
+    os.link(outside, inside)
+    outside.chmod(stat.S_IREAD)
+    try:
+        result = run_cleanup(orphan)
+        assert result.returncode == 3, result.stderr
+        assert outside.samefile(inside)
+        assert outside.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+        assert outside.read_bytes() == b"shared"
+    finally:
+        outside.chmod(stat.S_IWRITE)
+
+
 @pytest.mark.parametrize("selection", ["flag", "env", "derive", "linked", "bare", "separate"])
 def test_registered_removal(
     run_cleanup, root, lifecycle_repo, lifecycle_git, tmp_path, selection,
@@ -329,7 +368,7 @@ def test_git_success_must_remove_target(worktree_cleanup, root, orphan, monkeypa
 
 def test_rmtree_failure_is_exit_three(worktree_cleanup, root, orphan, monkeypatch):
     inspection = worktree_cleanup.inspect_candidate(str(orphan), root, None)
-    def fail(path):
+    def fail(path, *, onerror):
         raise PermissionError("removal denied")
     monkeypatch.setattr(worktree_cleanup.shutil, "rmtree", fail)
     result = worktree_cleanup.remove_candidate(inspection, root, None, True)
